@@ -1,379 +1,175 @@
-# Limit Order Book & Exchange Simulator
+# High-Performance Event-Driven Trading Simulator
 
-### A Deterministic Limit Order Book Built in Python
+A Python project for building and measuring a deterministic simulated electronic exchange. The exchange is centered on a multi-instrument central limit order book (CLOB): it validates orders, matches buys and sells using price-time priority, records executions, and emits events that can be replayed.
 
-A Python-based exchange simulator designed to explore order matching, market microstructure, data structures, correctness, and performance engineering.
+> **Project status:** This repository currently contains the project specification only. The architecture and capabilities below describe the intended system; they are not claims that the matching engine, tests, or benchmarks have already been implemented.
 
-The project implements an event-driven limit order book with price-time priority, partial executions, order cancellation, deterministic event replay, and a rigorous testing and benchmarking framework.
+The primary goal is a correct, measurable matching engine with clear component boundaries—not a GUI, production exchange, or trading strategy.
 
-The goal is not just to build a working matching engine, but to understand **why it works, how efficiently it operates, and how to prove its correctness.**
+## Goals
 
----
-
-## Overview
-
-A limit order book maintains outstanding buy and sell orders at different price levels. When compatible orders arrive, the matching engine executes trades according to the exchange's matching rules.
-
-This project models the process in a reproducible environment, allowing experiments with matching algorithms, data structures, event streams, and performance bottlenecks.
-
-### Core objectives
-
-- Implement a correct price-time priority matching engine.
-- Model order lifecycles and partial executions.
-- Design efficient data structures for price levels and individual orders.
-- Validate correctness using unit tests, property-based testing, and differential testing.
-- Measure throughput, latency, and memory usage under different workloads.
-- Investigate performance bottlenecks through profiling and controlled experiments.
-- Make every simulation deterministic and reproducible.
-
-## Features
-
-> Implementation status: features should be marked complete only after they have been implemented and tested.
-
-| Feature | Description |
-|---|---|
-| Limit orders | Orders that execute only at an allowed price or better. |
-| Market orders | Orders that seek immediate execution against available liquidity, subject to defined order constraints. |
-| Price-time priority | Better prices execute first; orders at the same price follow FIFO arrival order. |
-| Partial fills | Orders can execute across multiple counterparties or remain partially unfilled. |
-| Order cancellation | Remove eligible resting orders while maintaining book consistency. |
-| Trade generation | Record execution price, quantity, maker order, and taker order. |
-| Market depth | Query aggregated quantities at individual price levels. |
-| Best bid and ask | Efficiently inspect the highest bid and lowest ask. |
-| Event replay | Reproduce a simulation from the same ordered event stream. |
-| Correctness testing | Validate matching behavior and accounting invariants. |
-| Performance benchmarking | Measure throughput, latency distributions, and memory consumption. |
-
-## How the Matching Engine Works
-
-The matching engine follows price-time priority.
-
-For buy orders:
-- Higher bid prices have priority.
-- At the same price, earlier eligible orders have priority.
-
-For sell orders:
-- Lower ask prices have priority.
-- At the same price, earlier eligible orders have priority.
-
-A trade can occur when the incoming order is compatible with the best resting order on the opposite side.
-
-### Example
-
-Suppose the order book contains:
-
-| Side | Price | Quantity |
-|---|---:|---:|
-| Ask | 101 | 7 |
-| Ask | 102 | 12 |
-| Bid | 99 | 10 |
-| Bid | 98 | 15 |
-
-An incoming buy limit order arrives with a limit price of `101` and a quantity of `10`.
-
-The matching engine executes:
-
-1. Buy 7 units at 101, consuming the best ask.
-2. The remaining 3 units cannot execute at 102 because that price exceeds the buyer's limit.
-3. The remaining buy quantity rests at 101, assuming the order's time-in-force permits resting.
-
-The resulting book must preserve the applicable matching rules and all quantity invariants.
+- Implement limit and market orders with price-time priority and partial fills.
+- Support order lifecycle operations, multiple instruments, and deterministic sequencing.
+- Separate order ingestion, exchange processing, matching, market data, and replay.
+- Test behavior and invariants before optimizing.
+- Compare data structures using repeatable workloads and report honest performance measurements.
 
 ## Architecture
 
-The project is organised around distinct responsibilities.
+```mermaid
+flowchart LR
+    Sources[Order sources<br/>Clients, historical data, synthetic workloads]
+    Gateway[Order gateway<br/>Parsing, validation, IDs]
+    Ingestion[Async ingestion<br/>Queue and backpressure]
+    Processor[Event processor<br/>Deterministic sequence]
+    Engine[Matching engine]
+    Books[Per-instrument order books]
+    Events[Trades, order updates<br/>and market data]
+    Log[Persistent event log]
+    Replay[Replay and snapshots]
+    Analytics[Analytics and benchmarks]
 
-```text
-limit-order-book/
-├── src/
-│   └── orderbook/
-│       ├── __init__.py
-│       ├── models.py
-│       ├── order_book.py
-│       ├── matching_engine.py
-│       ├── events.py
-│       ├── trades.py
-│       ├── market_data.py
-│       ├── replay.py
-│       └── benchmarks.py
-├── tests/
-│   ├── test_matching.py
-│   ├── test_order_lifecycle.py
-│   ├── test_price_time_priority.py
-│   ├── test_partial_fills.py
-│   ├── test_invariants.py
-│   ├── test_replay.py
-│   └── test_properties.py
-├── examples/
-│   └── basic_simulation.py
-├── benchmarks/
-│   └── benchmark_engine.py
-├── docs/
-│   └── design.md
-├── pyproject.toml
-├── LICENSE
-└── README.md
+    Sources --> Gateway --> Ingestion --> Processor
+    Processor --> Engine <--> Books
+    Engine --> Events
+    Processor --> Log
+    Events --> Log
+    Log --> Replay --> Books
+    Events --> Analytics
+    Books --> Analytics
 ```
 
-### Component responsibilities
+The matching engine should not depend on how orders arrived or how results are presented. A single deterministic processor owns state-changing event order; asynchronous ingestion can queue work without introducing concurrent mutations to an order book.
 
-- **`models.py`** — Defines orders, sides, order types, statuses, and execution records.
-- **`order_book.py`** — Maintains bid and ask price levels, queues of resting orders, and order lookup structures.
-- **`matching_engine.py`** — Processes incoming orders and generates executions according to the matching policy.
-- **`events.py`** — Defines the events that modify the simulated exchange state.
-- **`trades.py`** — Represents executions and maintains trade records.
-- **`market_data.py`** — Exposes best prices and aggregated market depth.
-- **`replay.py`** — Replays a recorded event stream to reproduce the resulting state.
-- **`benchmarks.py`** — Provides repeatable workloads and performance measurements.
+| Component | Responsibility |
+|---|---|
+| Order gateway | Parse and validate requests; assign order IDs and exchange sequence numbers. |
+| Event processor | Apply accepted input events in a deterministic order and dispatch them. |
+| Matching engine | Enforce matching rules, update order quantities, and create executions. |
+| Order book | Maintain bids, asks, price levels, FIFO queues, and order lookup. |
+| Event and market-data layer | Publish order updates, trades, book snapshots, and other exchange events. |
+| Replay and analytics | Rebuild sessions from recorded events and measure exchange behavior. |
 
-## Design Decisions
+## Matching rules
 
-### 1. Integer price representation
+Each instrument has a bid book and an ask book. The best bid is the highest bid price; the best ask is the lowest ask price. Orders at a given price level are matched in arrival-sequence order.
 
-Prices are represented using integer ticks rather than binary floating-point values.
+- A buy limit order may execute at or below its limit price; a sell limit order may execute at or above its limit price.
+- An incoming order matches the best eligible resting price first, then the oldest order at that price.
+- A match executes the smaller of the incoming and resting remaining quantities. Matching continues until the incoming order is filled or no eligible liquidity remains.
+- Any unfilled limit-order quantity rests on its side of the book.
+- A market order consumes available opposing liquidity without a price limit. Any unfilled remainder is cancelled when liquidity runs out.
+- Prices use integer ticks (for example, cents), not binary floating-point values.
+- Every accepted input receives a monotonically increasing sequence number. Sequence—not wall-clock timestamps or thread scheduling—determines time priority.
 
-For example, if the minimum price increment is `0.01`, a price of `101.25` can be represented as `10125` ticks.
+For example, if asks are `50.00 x 40`, `50.10 x 60`, and `50.20 x 100`, a buy limit for 150 at `50.10` executes 40 at `50.00` and 60 at `50.10`. The remaining 50 cannot trade at `50.20` and rests as a bid at `50.10`.
 
-This avoids floating-point rounding issues in price comparisons.
+### Orders and lifecycle
 
-### 2. Explicit order lifecycle
+Orders should be represented by typed Python objects, with fields for order ID, trader ID, symbol, side, type, limit price when applicable, original/remaining/executed quantity, sequence number, and status. An order progresses through defined states such as `NEW`, `ACCEPTED`, `PARTIALLY_FILLED`, `FILLED`, `CANCELLED`, or `REJECTED`.
 
-Each order has a unique identifier, side, limit price where applicable, original quantity, remaining quantity, and status.
+Cancellation is valid only for an active order. A cancellation removes it from its price-level queue, updates an empty level if necessary, and emits an order update. Cancelling an unknown or inactive order is rejected.
 
-The engine must define how orders transition between states such as active, partially filled, filled, and cancelled.
+Modification policy should be explicit: a price change or increase in remaining quantity loses priority and receives a new sequence number; a decrease in remaining quantity retains priority. These are the simulator's chosen rules and can be changed only as a documented exchange-policy decision.
 
-Invalid state transitions should be rejected or handled according to documented rules.
+## Data structures
 
-### 3. Data structures
+The initial implementation should favor clarity, then benchmark alternatives against representative workloads.
 
-The initial implementation prioritises clarity and correctness. Subsequent implementations can compare alternative approaches.
+| Data structure | Intended use |
+|---|---|
+| Dictionary | Average O(1) order-ID lookup for cancellation and updates. |
+| FIFO queue per price | Preserve time priority among orders at the same price. |
+| Ordered price levels or heap-based index | Retrieve best prices without repeatedly sorting all levels. |
+| Integer counters | Assign deterministic order, event, and trade identifiers. |
+| Append-only event log | Preserve the input history needed for deterministic replay. |
 
-Potential structures include:
+Heaps can make best-price access efficient, but arbitrary cancellation and stale entries need careful handling. Sorted maps, heaps, dictionaries, and linked FIFO queues are candidate approaches; complexity should be justified by measurements rather than assumed.
 
-- Dictionaries for direct order-ID lookup.
-- FIFO queues for orders at each price level.
-- Heaps for selecting extreme price levels, with appropriate handling of stale entries.
-- Ordered price-level structures for efficient price traversal and deletion.
+## Event processing and replay
 
-The optimal design depends on the workload and required operations. The project aims to measure these trade-offs rather than assume one structure is always best.
+Meaningful exchange actions should be represented as events, including new, cancel, and modify requests; accepted or rejected orders; executions; order-state updates; and market-data updates.
 
-### 4. Deterministic execution
+The processor validates each input, assigns its sequence, applies it to the matching engine, and emits resulting events. Reprocessing the same ordered input stream from the same initial state must produce the same trades and final book.
 
-Given the same initial state, configuration, and ordered event stream, the engine should produce the same executions and final state.
+The event log is intended to support serialization, session replay, and replay verification. JSON Lines is a possible initial format. Snapshots may be added later to speed up replay. The project should describe this as event logging and replay unless the log is implemented as the authoritative source from which all state is reconstructed.
 
-Randomised workloads should use explicitly recorded seeds.
+Asynchronous ingestion may read historical CSV/JSONL data or accept synthetic client events through an `asyncio.Queue`. It should handle backpressure and feed the single ordered processor. Async ingestion is for decoupling input from processing; it is not, by itself, a claim of faster matching.
 
-Determinism makes debugging, regression testing, and performance comparisons easier.
+## Market data and analytics
 
-## Correctness and Testing
+The market-data layer is intended to expose:
 
-A matching engine can appear to work on simple examples while failing on edge cases. Correctness is therefore a first-class design requirement.
+- Best bid/ask prices and quantities, plus spread.
+- Aggregated bid/ask depth by price level.
+- Trade records containing trade ID, buyer and seller order IDs, execution price and quantity, sequence number, and timestamp.
+- Optional statistics such as total volume, VWAP, average trade size, spread history, and order-book imbalance.
 
-### Unit tests
+For bid-side quantity \(Q_b\) and ask-side quantity \(Q_a\), one possible imbalance measure is \((Q_b - Q_a) / (Q_b + Q_a)\). Its behavior when both sides have zero quantity must be defined by the implementation.
 
-Test individual behaviors, including:
+## Correctness and testing
 
-- Empty-book behavior.
-- Orders that do not cross the spread.
-- Exact-price matches.
-- Multiple orders at the same price.
-- Partial fills and multi-order executions.
-- Cancellation of resting orders.
-- Orders that are fully filled.
-- Orders that remain partially unfilled.
-- Invalid order IDs and quantities.
+Correctness comes before performance. The planned test suite should cover:
 
-### Property-based testing
-
-Generate many valid and invalid order sequences to uncover cases that hand-written examples may miss.
+- Validation of symbols, prices, quantities, sides, and order types.
+- Bid/ask ordering, FIFO priority, and removal of empty levels.
+- Crossing and non-crossing orders, multi-level execution, partial fills, and insufficient market-order liquidity.
+- Cancellation and modification, including time-priority rules and inactive/unknown IDs.
+- Multiple instruments, deterministic event sequencing, and replay equivalence.
 
 Useful invariants include:
 
-- Resting orders have positive remaining quantities.
-- An order ID cannot identify multiple active orders.
-- Executed quantity never exceeds the available quantity of either counterparty.
-- Trade quantities are positive.
-- Book quantities equal the sum of the remaining quantities of their constituent orders.
-- The book does not retain an executable crossed market after matching has completed.
+- `executed quantity + remaining quantity = original quantity`, and neither quantity is negative.
+- A filled order is not resting in the book; an active order is not present on both sides.
+- Each trade has a valid buyer and seller, positive quantity, and matching quantity accounting.
+- Aggregated level quantity equals the sum of its resting orders.
+- After matching completes, the book contains no executable crossed market.
 
-### Differential testing
+Property-based tests with Hypothesis can generate event sequences to exercise edge cases. A simple reference matcher can also be compared with optimized implementations through differential tests.
 
-Build a simple reference implementation and compare its executions and final state with the main engine across the same generated order streams.
+## Performance engineering
 
-This helps detect discrepancies introduced by optimisation.
+Performance results should be published only after running the benchmark suite. No throughput or latency figures are claimed yet.
 
-## Performance Engineering
+Planned workloads include balanced order flow, cancellation-heavy flow, market-order-heavy flow, and deep books. The benchmark should vary resting-order count and instrument count, use deterministic datasets and recorded random seeds, warm up where appropriate, and run multiple trials.
 
-The project is designed to make performance measurable.
+Report orders/events per second, p50/p90/p95/p99 and maximum latency, peak memory, workload composition, and correctness-check results. Use `time.perf_counter_ns()` for timing; use tools such as `cProfile` and `tracemalloc` to investigate CPU and allocation costs. Record the Python version, hardware, workload, and methodology so results can be reproduced.
 
-Rather than relying on a single headline number, the benchmark suite should evaluate different workloads and report the conditions under which measurements were collected.
+Optimization experiments may compare price-level indexes, FIFO queue representations, cancellation lookup, and allocation strategies. Compare implementations on the same workloads and retain correctness checks; do not present illustrative calculations or targets as measured results.
 
-### Metrics
+## Development roadmap
 
-| Metric | Purpose |
-|---|---|
-| Events per second | Measures processing throughput. |
-| Median latency | Measures typical per-event processing time. |
-| p95 / p99 latency | Shows the slower tail of the latency distribution. |
-| Peak memory usage | Measures memory requirements under load. |
-| Operation mix | Describes the proportions of submissions, cancellations, and executions. |
-| Correctness checks | Ensures the benchmarked implementation preserves expected behavior. |
+1. **Core order book:** typed order model, validation, bid/ask levels, price-time matching, limit/market orders, partial fills, focused tests.
+2. **Exchange operations:** IDs and sequence numbers, cancellation and modification, trade records, lifecycle management, multiple instruments.
+3. **Event processing:** event types, central deterministic processor, event logging, asynchronous ingestion.
+4. **Replay and market data:** historical input, session replay, snapshots, trade/book updates, replay equivalence tests.
+5. **Performance engineering:** repeatable workloads, throughput and tail-latency measurement, CPU/memory profiling, data-structure comparisons.
+6. **Documentation and polish:** runnable examples, architecture documentation, benchmark methodology and measured results, known limitations.
 
-### Benchmark methodology
+## Getting started
 
-1. Generate a deterministic workload.
-2. Record the workload composition and random seed.
-3. Warm up the implementation where appropriate.
-4. Run multiple trials in a controlled environment.
-5. Report latency distributions and throughput.
-6. Profile CPU and memory usage.
-7. Optimise identified bottlenecks.
-8. Rerun identical workloads and compare results.
-9. Verify correctness after optimisation.
+There are no install, test, simulation, or benchmark commands yet because this repository currently contains only this specification. Add those commands here when the corresponding code and project configuration exist; do not treat proposed paths or commands as implemented.
 
-Benchmark results depend on hardware, Python version, workload composition, and implementation details. Results should include enough context to be reproduced.
+## Scope and limitations
 
-### Performance results
+This is an educational exchange simulator, not a production exchange, broker, or trading system. Exchange policies differ, so any behavior not specified here—such as self-trade prevention, auctions, time-in-force variants, or market-order protection—must be documented before it is claimed as supported. The project makes no claims about exchange-grade latency or trading profitability.
 
-*Populate this table after running the benchmark suite.*
+## Intended technology
 
-| Workload | Events | Throughput | p50 latency | p99 latency |
-|---|---:|---:|---:|---:|
-| Order submissions | TBD | TBD | TBD | TBD |
-| Cancellation-heavy | TBD | TBD | TBD | TBD |
-| Match-heavy | TBD | TBD | TBD | TBD |
-| Mixed workload | TBD | TBD | TBD | TBD |
+- **Language and models:** Python, `dataclasses`, and type annotations.
+- **Ingestion:** `asyncio` where useful; a single ordered processor owns matching state.
+- **Testing:** `pytest`, with Hypothesis for property-based tests.
+- **Measurement:** `time.perf_counter_ns()`, `cProfile`, and `tracemalloc`; optional visualization with Matplotlib.
+- **Quality:** Ruff and mypy or Pyright.
 
-No performance claims are made until measurements have been collected.
+Keep the stack focused. Add infrastructure or frameworks only when they solve a concrete project need.
 
-## Installation
+## Project structure
 
-Requires Python 3.12 or later.
+The eventual repository may grow into modules for exchange core, ingestion, replay, analytics, benchmarks, tests, scripts, and sample data. This is a direction, not a statement of the current file layout; introduce directories as implementation needs them.
 
-Clone the repository:
+## Project principle
 
-```bash
-git clone https://github.com/YOUR_USERNAME/limit-order-book.git
-cd limit-order-book
-```
+**Correctness first. Measurement second. Optimization third.**
 
-Create and activate a virtual environment:
-
-```bash
-python -m venv .venv
-```
-
-On macOS or Linux:
-
-```bash
-source .venv/bin/activate
-```
-
-On Windows PowerShell:
-
-```powershell
-.venv\Scripts\Activate.ps1
-```
-
-Install the project and development dependencies:
-
-```bash
-python -m pip install --upgrade pip
-pip install -e ".[dev]"
-```
-
-This installation command assumes development dependencies are configured in `pyproject.toml`.
-
-## Running Tests
-
-Run the complete test suite:
-
-```bash
-pytest
-```
-
-Run a particular test module:
-
-```bash
-pytest tests/test_matching.py
-```
-
-Run tests with more detailed output:
-
-```bash
-pytest -v
-```
-
-## Running a Simulation
-
-Once the example implementation is available, run:
-
-```bash
-python examples/basic_simulation.py
-```
-
-A simulation should demonstrate order submission, matching, partial execution, trade recording, and a final market-depth snapshot.
-
-## Roadmap
-
-- [ ] Implement order and execution models.
-- [ ] Implement bid and ask price levels.
-- [ ] Implement price-time priority.
-- [ ] Support partial fills and cancellations.
-- [ ] Add market-depth queries.
-- [ ] Build comprehensive unit tests.
-- [ ] Add property-based testing.
-- [ ] Implement a reference matcher for differential testing.
-- [ ] Add deterministic event replay.
-- [ ] Create repeatable performance workloads.
-- [ ] Profile CPU and memory usage.
-- [ ] Compare alternative data structures.
-- [ ] Publish measured benchmark results.
-- [ ] Add continuous integration and static analysis.
-- [ ] Document design trade-offs and known limitations.
-
-## Scope and Limitations
-
-This is an educational engineering project, not a production exchange or trading system.
-
-Exchange-specific behaviors vary. Features such as self-trade prevention, order modification priority, market-order protection, auction matching, and time-in-force rules must be explicitly defined before claiming support.
-
-The project does not claim exchange-grade latency, production readiness, or profitability from trading strategies.
-
-## Technology Stack
-
-- **Language:** Python
-- **Testing:** pytest, Hypothesis
-- **Benchmarking:** pyperf or an equivalent controlled harness
-- **Profiling:** cProfile, tracemalloc
-- **Code quality:** Ruff, mypy
-- **Automation:** GitHub Actions
-
-## Why This Project?
-
-This project explores several important systems-engineering challenges:
-
-- Translating formal matching rules into correct state transitions.
-- Selecting data structures based on operation costs.
-- Designing tests that validate entire sequences of state changes.
-- Making event-driven simulations deterministic.
-- Measuring performance without confusing throughput with latency.
-- Optimising software without sacrificing correctness.
-
-The central principle is simple:
-
-**Correctness first. Measurement second. Optimisation third.**
-
-## Contributing
-
-Contributions and technical discussions are welcome. Bug reports should include a minimal reproduction, expected behavior, and actual behavior.
-
-Proposed optimisations should include benchmark methodology and demonstrate that the engine's correctness tests continue to pass.
-
-## License
-
-This project is distributed under the MIT License. See `LICENSE` for details.
-
----
-
-**Build it correctly. Measure it rigorously. Optimise it deliberately.**
+Describe the project on a résumé or in benchmark reports using only completed, tested, and measured capabilities. Replace any performance placeholders with reproducible results and their test environment.
